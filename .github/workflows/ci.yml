@@ -8,6 +8,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # `prisma validate` resolves env("DATABASE_URL"), and the config-backed unit
+    # tests require both vars — no DB connection is made in this job.
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+      JWT_SECRET: ci-build-jwt-secret-at-least-16-chars
     steps:
       - uses: actions/checkout@v4
 
@@ -33,3 +38,52 @@ jobs:
 
       - name: Test
         run: npm run test
+
+  # Live-Postgres job: applies the committed migrations (incl. the raw-SQL
+  # critical constraints + btree_gist), seeds, builds the compiled output, and
+  # runs the end-to-end smoke test. This is what unit tests can't cover.
+  db-verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nforce
+          POSTGRES_PASSWORD: nforce
+          POSTGRES_DB: nforce_arena
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nforce -d nforce_arena"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://nforce:nforce@localhost:5432/nforce_arena?schema=public
+      JWT_SECRET: ci-jwt-secret-at-least-16-chars
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run prisma:generate --workspace @nforce/api
+
+      - name: Apply migrations (init + critical constraints)
+        run: npm run prisma:deploy --workspace @nforce/api
+
+      - name: Verify migration status
+        run: npx --workspace @nforce/api prisma migrate status
+
+      - name: Seed baseline data
+        run: npm run seed --workspace @nforce/api
+
+      - name: Build (shared -> api -> web)
+        run: npm run build
+
+      - name: Smoke test (readiness, auth, critical constraints)
+        run: node scripts/smoke.mjs

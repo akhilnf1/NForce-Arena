@@ -80,6 +80,39 @@ Postgres raises `23P01` (exclusion) / `23505` (unique); the error handler maps b
 - Docker is not required to develop, but IS required to run migrations/constraints
   locally — the constraint enforcement can only be verified against a live Postgres.
 
+## Deployment
+
+**Single deployable** — the Fastify API serves the built React app as static files,
+so one container serves both `/api/*` and the SPA (same origin, no CORS/edge proxy).
+Target platform is **Render** (Railway equivalent): a Docker web service + managed
+Postgres 16. See `Dockerfile`, `.dockerignore`, `render.yaml`.
+
+- **Build (prod):** `npm run build` — ordered `shared → api → web` (root script). The
+  API is plain `tsc → dist/`, started with `node apps/api/dist/server.js`.
+- **`@nforce/shared` resolution:** the package builds to JS (`dist/`) and its
+  `exports` map serves types from `src` but JS from `dist` — required so the compiled
+  API runs under plain `node` (dev/tests/build run `build:shared` first via
+  `predev`/`pretest` hooks; `tsx`/`vite` no longer read its TS source at runtime).
+- **Serving the web build:** set `WEB_DIST_DIR` to the built `apps/web/dist` (the image
+  sets it). `app.ts` then registers `@fastify/static` + an SPA fallback (non-`/api` GETs
+  return `index.html`; `/api/*` misses stay JSON 404). Helmet CSP is tuned in `app.ts`
+  for the SPA (`style-src 'unsafe-inline'` for Vite's injected styles).
+- **Email:** production uses `EMAIL_PROVIDER=resend` (real HTTP send via `fetch`, no
+  SDK). `RESEND_API_KEY` is **required at boot** when the provider is `resend`
+  (fail-fast in `config.ts`). `console` remains the dev/demo default.
+- **Migrations:** committed under `apps/api/prisma/migrations/` (init + a hand-written
+  `critical_constraints` migration carrying the 3 raw-SQL constraints + `btree_gist`).
+  Prod applies them with `prisma migrate deploy` (Render pre-deploy runs
+  `prisma:deploy` + idempotent `seed`). Generate a new one offline with
+  `prisma migrate diff --from-empty --to-schema-datamodel` when needed.
+- **Required prod env:** `DATABASE_URL`, `JWT_SECRET` (≥16), `NODE_ENV=production`,
+  `WEB_ORIGIN` (public URL), `WEB_DIST_DIR`, `EMAIL_PROVIDER`, `RESEND_API_KEY`,
+  `EMAIL_FROM`. Env is injected by the platform (no dotenv loading at runtime).
+- **CI** (`.github/workflows/ci.yml`): the `build` job runs typecheck/lint/test; the
+  `db-verify` job spins up `postgres:16`, applies migrations, seeds, builds, and runs
+  `scripts/smoke.mjs` (readiness + auth + the three critical constraints) — this is the
+  live-DB verification unit tests can't provide.
+
 ## Build order & status
 
 Phases (PRD §6): Users&Auth → Tournaments → Registrations → Teams/Rosters → Grounds →
@@ -112,9 +145,11 @@ DTOs in `packages/shared`.
   dashboard + create/edit form + transition controls), routed via react-router in
   `App.tsx`/`main.tsx`. 9 service unit tests (in-memory fake repo).
 
-- **Phase 3 — Registrations: NEXT.** One active registration per player per tournament
-  (partial unique index already in `critical_constraints.sql`), registration windows,
-  age eligibility as-of `startDate`.
+- **Phases 3–10 — DONE.** Registrations, Teams/Rosters, Grounds, Bookings, Fixtures,
+  Umpires, Results/Standings, Notifications — all full-stack and unit-verified. See
+  `PROGRESS.md` for the per-phase detail.
+- **All 11 feature phases shipped;** the remaining work is deployment (see `## Deployment`
+  above — single-deployable image, committed migrations, Render blueprint, CI live-DB job).
 
 ### Auth conventions established in Phase 1 (reuse in later phases)
 

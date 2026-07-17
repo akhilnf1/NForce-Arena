@@ -1,0 +1,20 @@
+# Rebuilt fresh inside the image via `npm ci` + `npm run build`.
+node_modules
+**/node_modules
+**/dist
+*.tsbuildinfo
+
+# Never ship local secrets or VCS metadata into the build context.
+.env
+.env.*
+.git
+.github
+
+# Editor / OS noise
+.vscode
+.idea
+.DS_Store
+
+# Local-only
+docker-compose.yml
+**/*.db

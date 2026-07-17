@@ -1,5 +1,12 @@
 # Database migrations
 
+> **Status:** migrations are now **committed** under `migrations/` — `..._init`
+> (generated offline via `prisma migrate diff --from-empty --to-schema-datamodel`)
+> and `..._critical_constraints` (the raw SQL below). Deploy anywhere with
+> `npm run prisma:deploy` (`prisma migrate deploy`). The CI `db-verify` job applies
+> and smoke-tests them against a live Postgres. The first-time walkthrough below is
+> retained for regenerating from scratch.
+
 ## First-time setup
 
 ```bash

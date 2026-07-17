@@ -1,0 +1,45 @@
+# Render blueprint — https://render.com/docs/blueprint-spec
+# Single-deployable NForce Arena: one Docker web service (API serves the SPA)
+# + a managed Postgres 16. Deploy with: Render Dashboard → New → Blueprint.
+#
+# Railway is equivalent: point a service at the Dockerfile, add a Postgres
+# plugin, set the same env vars, and run the pre-deploy command as a release step.
+
+databases:
+  - name: nforce-arena-db
+    databaseName: nforce_arena
+    user: nforce
+    postgresMajorVersion: "16"
+    plan: starter # 'free' works for a demo but expires; 'starter'+ for anything real
+
+services:
+  - type: web
+    name: nforce-arena
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health/ready
+    # Runs once per deploy, before traffic shifts: apply migrations (incl. the
+    # raw-SQL critical constraints + btree_gist) then seed roles + platform admin
+    # (idempotent, safe every deploy). Requires a paid instance type on Render.
+    preDeployCommand: "npm run prisma:deploy --workspace @nforce/api && npm run seed --workspace @nforce/api"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nforce-arena-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true # Render generates a long random value (>=16 chars)
+      # Public URL of this service (used for CORS + email links). After the first
+      # deploy, set this to the service's onrender.com URL (or your custom domain).
+      - key: WEB_ORIGIN
+        sync: false
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false # set in the dashboard (secret)
+      - key: EMAIL_FROM
+        value: "NForce Arena <no-reply@nforcearena.dev>"
+      # WEB_DIST_DIR / API_HOST / API_PORT are baked into the image (see Dockerfile).
