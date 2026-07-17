@@ -8,6 +8,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # `prisma validate` resolves env("DATABASE_URL"), and the config-backed unit
+    # tests require both vars — no DB connection is made in this job.
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+      JWT_SECRET: ci-build-jwt-secret-at-least-16-chars
     steps:
       - uses: actions/checkout@v4
 
