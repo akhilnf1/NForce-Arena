@@ -55,7 +55,9 @@ try {
     await prisma.registration.create({ data: { tournamentId: t.id, playerId: player.id, status: 'ACTIVE' } });
     await assert.rejects(
       prisma.registration.create({ data: { tournamentId: t.id, playerId: player.id, status: 'ACTIVE' } }),
-      (e) => String(e).includes('one_active_registration_per_player'),
+      // Prisma maps the 23505 unique violation to P2002 (message omits the raw
+      // index name); the GiST exclusions below surface unmapped, carrying it.
+      (e) => e.code === 'P2002' || String(e).includes('one_active_registration_per_player'),
       'expected the partial unique index to reject the 2nd ACTIVE registration',
     );
   });
