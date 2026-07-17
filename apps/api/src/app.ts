@@ -1,9 +1,10 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
 import { loadConfig } from './lib/config.js';
-import { registerErrorHandler } from './middleware/errorHandler.js';
+import { registerErrorHandler, errorEnvelope } from './middleware/errorHandler.js';
 import prismaPlugin from './plugins/prisma.js';
 import authPlugin from './plugins/auth.js';
 import adaptersPlugin from './adapters/index.js';
@@ -37,7 +38,21 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   // --- security & infra plugins ---
-  await app.register(helmet);
+  // When we serve the SPA ourselves (single-deployable mode) the CSP must permit
+  // the app's own bundled scripts/styles. Vite emits external module scripts
+  // ('self') but injects styles inline, so style-src needs 'unsafe-inline'.
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+      },
+    },
+  });
   await app.register(cors, { origin: config.WEB_ORIGIN, credentials: true });
   await app.register(rateLimit, {
     max: config.RATE_LIMIT_MAX,
@@ -68,6 +83,23 @@ export async function buildApp(): Promise<FastifyInstance> {
     },
     { prefix: '/api' },
   );
+
+  // --- static web app (single-deployable mode) ---
+  // When WEB_DIST_DIR is set, serve the built SPA and fall back to index.html for
+  // client-side routes. In dev this is unset (Vite serves the web on :5173).
+  const webDist = config.WEB_DIST_DIR;
+  if (webDist) {
+    // wildcard:false registers a route per built file; unmatched paths fall through
+    // to the not-found handler below, which returns index.html for the SPA.
+    await app.register(fastifyStatic, { root: webDist, wildcard: false });
+  }
+
+  app.setNotFoundHandler((req: FastifyRequest, reply: FastifyReply) => {
+    if (webDist && req.method === 'GET' && !req.url.startsWith('/api')) {
+      return reply.sendFile('index.html');
+    }
+    reply.code(404).send(errorEnvelope('NOT_FOUND', `Route ${req.method} ${req.url} not found`));
+  });
 
   return app;
 }

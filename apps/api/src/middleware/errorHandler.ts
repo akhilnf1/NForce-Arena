@@ -41,11 +41,15 @@ export function registerErrorHandler(app: FastifyInstance): void {
     reply.code(500).send(body('INTERNAL_ERROR', 'Something went wrong'));
   });
 
-  app.setNotFoundHandler((req: FastifyRequest, reply: FastifyReply) => {
-    reply.code(404).send(body('NOT_FOUND', `Route ${req.method} ${req.url} not found`));
-  });
+  // NOTE: the not-found handler is registered in `app.ts` (after optional static
+  // web serving) so it can serve the SPA index.html for non-API GETs.
+}
+
+/** Builds the standard `{ error: { code, message, details? } }` envelope. */
+export function errorEnvelope(code: string, message: string, details?: unknown): ErrorBody {
+  return { error: { code, message, ...(details !== undefined ? { details } : {}) } };
 }
 
 function body(code: string, message: string, details?: unknown): ErrorBody {
-  return { error: { code, message, ...(details !== undefined ? { details } : {}) } };
+  return errorEnvelope(code, message, details);
 }

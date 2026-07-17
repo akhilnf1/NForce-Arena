@@ -1,6 +1,6 @@
 # NForce Arena — Progress
 
-_Last updated: 2026-07-17 (Phase 10 complete — all feature phases shipped)_
+_Last updated: 2026-07-17 (all feature phases shipped + deployment prep — single-deployable image, committed migrations, Render blueprint, CI live-DB job)_
 
 Cricket Tournament Management Platform (modular monolith). Built **phase-by-phase**
 against the PRD §6 module order. This file tracks what's done, the current state, and
@@ -15,12 +15,15 @@ product spec is in [`docs/PRD.md`](./docs/PRD.md).
   Standings** (P9), **Notifications** (P10). Each is full-stack: shared Zod DTOs → Fastify
   service/repository → React + TanStack Query UI, with RBAC, auditing, and notifications wired in.
 - **Current state:** CI gate is **green** — typecheck + lint + **119 unit tests** pass across
-  all workspaces. Not yet exercised against a live Postgres (no Docker on this machine), so
-  the raw-SQL critical constraints and the end-to-end flows are unit-verified but not
-  DB-smoke-tested.
-- **Next:** feature build is complete. The one remaining task is the **live-Postgres smoke test**
-  (below) of the three raw-SQL critical constraints + the end-to-end flows, on a Docker-capable
-  environment.
+  all workspaces. Deployment is now wired: **single-deployable** (API serves the built SPA),
+  a multi-stage `Dockerfile`, committed Prisma migrations (init + critical constraints),
+  a `render.yaml` blueprint, and a **Postgres-backed CI `db-verify` job** that applies
+  migrations, seeds, and runs `scripts/smoke.mjs` (readiness + auth + the three critical
+  constraints). This closes the "never run against a live Postgres" gap in CI (still no
+  local Docker on this machine).
+- **Next:** deploy the Render blueprint (set `RESEND_API_KEY` + `WEB_ORIGIN`); build/run the
+  Docker image once on a Docker-capable box to confirm argon2/Prisma engine + the CI
+  `db-verify` job goes green on the first push.
 
 ## Build order (PRD §6)
 
@@ -340,6 +343,29 @@ filter, per-row "mark read" + "mark all read"); a header `NotificationsLink` sho
 badge (60s `refetchInterval`), on the nav for any signed-in user. TanStack Query hooks; mutations
 invalidate the feed + badge. `AuthedRoute`-gated `/notifications` route wired in `App.tsx`.
 
+### Deployment prep ✅ (Render · single deployable · Resend)
+- **`@nforce/shared` runtime fix** — the package now builds to JS and its `exports` map
+  serves types from `src` / JS from `dist`, so the compiled API runs under plain `node`
+  (previously it exported raw `.ts`, which only worked under `tsx`). Root build order is
+  explicit `shared → api → web`, with `predev`/`pretest` hooks building shared first.
+- **API serves the SPA** — `@fastify/static` + an SPA fallback in `app.ts` (non-`/api`
+  GETs → `index.html`; `/api/*` misses stay JSON 404), gated on a new `WEB_DIST_DIR`
+  env. Helmet CSP tuned for the Vite bundle (`style-src 'unsafe-inline'`).
+- **Resend email** — `ResendEmailProvider.send()` now does a real HTTP send via `fetch`;
+  `config.ts` fails fast at boot if `EMAIL_PROVIDER=resend` without `RESEND_API_KEY`.
+- **Migrations committed** — `apps/api/prisma/migrations/` now holds `..._init` (generated
+  offline via `prisma migrate diff`) + `..._critical_constraints` (the 3 raw-SQL constraints
+  + `btree_gist`) + `migration_lock.toml`. Prod applies via `prisma migrate deploy`.
+- **Container + platform** — multi-stage `Dockerfile` (node:20 → node:20-slim, single image
+  serving API+web), `.dockerignore`, and a `render.yaml` blueprint (Docker web service +
+  managed Postgres 16, pre-deploy `migrate deploy` + `seed`, health check `/api/health/ready`).
+- **CI live-DB job** — a `db-verify` job (`postgres:16` service) applies migrations, seeds,
+  builds, and runs `scripts/smoke.mjs`: readiness, seeded-admin login, and the three
+  critical constraints rejecting at the DB level (409 backstops). Verified locally: shared
+  resolution under plain node, static/SPA/CSP serving via inject, Resend send/failure paths,
+  fail-fast config, and offline migration generation. Docker build + the `db-verify` run
+  itself execute on a Docker/CI environment (no local Docker here).
+
 ---
 
 ## Current state
@@ -348,16 +374,15 @@ invalidate the feed + badge. `AuthedRoute`-gated `/notifications` route wired in
   across every workspace (119 unit tests: 8 auth + 9 tournaments + 12 registrations +
   16 teams + 10 grounds + 14 bookings + 15 fixtures + 15 umpires + 11 results +
   7 notifications + 2 config).
-- **Not yet run:** live DB smoke test for Phases 2–6 (create → publish → register →
-  approve; create team → invite → accept; register ground → deactivate → browse;
-  request booking → confirm → overlapping confirm → 409; constraint + eligibility
-  behavior). Blocked
-  locally — **no Docker/Postgres on this machine**. Needs an environment with
-  `npm run db:up` + `npm run prisma:migrate`. Run with `DATABASE_URL` and `JWT_SECRET`
-  set (see `.env.example`).
-- API endpoints live under `/api`; web dev server proxies `/api` → `:4000`.
+- **Live-DB verification is now automated in CI** (the `db-verify` job) via
+  `scripts/smoke.mjs`: readiness, seeded-admin login, and the three critical constraints
+  rejecting at the DB level. The broader per-endpoint walkthrough (below) is still worth a
+  manual pass on the first real deploy. No Docker on this machine, so the Docker build and
+  the `db-verify` job run on CI / a Docker-capable box.
+- API endpoints live under `/api`; the web dev server proxies `/api` → `:4000`, and in
+  production the API serves the built SPA directly (single deployable).
 
-### How to run locally
+### How to run locally (dev)
 ```
 npm install
 npm run db:up && npm run prisma:migrate && npm run seed   # requires Docker
@@ -366,12 +391,34 @@ npm run dev:web      # :5173
 npm run typecheck && npm run lint && npm run test          # CI gate
 ```
 
+### How to run in production mode (single deployable)
+```
+npm ci
+npm run prisma:generate --workspace @nforce/api
+npm run build                                    # shared -> api -> web
+npm run prisma:deploy --workspace @nforce/api    # apply committed migrations
+npm run seed --workspace @nforce/api
+WEB_DIST_DIR=$PWD/apps/web/dist DATABASE_URL=... JWT_SECRET=... \
+  node apps/api/dist/server.js                   # API serves /api + the SPA on :4000
+# Or containerized:  docker build -t nforce-arena .  &&  docker run -p 4000:4000 --env-file .env nforce-arena
+```
+
 ---
 
 ## Next steps
 
-### Immediate — verify Phases 2–10 on a live DB
-On a Docker-capable environment, smoke-test end-to-end:
+### Immediate — deploy
+1. Push to `main` (or open a PR) → confirm the CI **`db-verify`** job goes green
+   (migrations apply, seed runs, `scripts/smoke.mjs` passes).
+2. On a Docker-capable box, `docker build .` and run the image with real env to confirm
+   `argon2` + the Prisma engine work in `node:20-slim`, and the SPA + `/api` both serve.
+3. Deploy the **`render.yaml`** blueprint: create the Postgres, set `RESEND_API_KEY` and
+   `WEB_ORIGIN` (the service URL), let the pre-deploy `migrate deploy` + `seed` run, and
+   verify the health check (`/api/health/ready`) passes.
+
+### Optional — manual end-to-end walkthrough (first real deploy)
+The core DB-only behaviors are covered by `scripts/smoke.mjs`; this fuller per-endpoint
+walkthrough is still worth one manual pass against the live environment:
 - Register/login an `ORGANIZER`; `POST /api/tournaments` → 201 DRAFT; `publish` then
   `openRegistration`. Verify invalid transition → 409, post-publish locked-field edit →
   400, post-publish delete → 409, cross-organizer write → 403.

@@ -24,8 +24,8 @@ class ConsoleEmailProvider implements EmailProvider {
 }
 
 /**
- * Placeholder for the Resend (MVP) provider. Wired fully in Phase 10.
- * Kept as a stub so the adapter contract is exercised from Phase 1 onward.
+ * Production provider: sends via the Resend HTTP API (no SDK needed — Node 20
+ * global `fetch`). Selected with EMAIL_PROVIDER=resend + RESEND_API_KEY.
  */
 class ResendEmailProvider implements EmailProvider {
   constructor(
@@ -34,8 +34,29 @@ class ResendEmailProvider implements EmailProvider {
     private readonly log: FastifyBaseLogger,
   ) {}
   async send(message: EmailMessage): Promise<void> {
-    // TODO(phase-10): call Resend HTTP API with this.apiKey / this.from.
-    this.log.warn({ to: message.to }, '[email:resend] not yet implemented; message dropped');
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: this.from,
+        to: message.to,
+        subject: message.subject,
+        html: message.html,
+        ...(message.text ? { text: message.text } : {}),
+      }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      this.log.error(
+        { to: message.to, status: res.status, detail },
+        '[email:resend] send failed',
+      );
+      throw new Error(`Resend API error ${res.status}: ${detail}`);
+    }
+    this.log.info({ to: message.to, subject: message.subject }, '[email:resend] sent');
   }
 }
 

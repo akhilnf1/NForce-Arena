@@ -9,6 +9,9 @@ const envSchema = z.object({
   API_PORT: z.coerce.number().int().positive().default(4000),
   API_HOST: z.string().default('0.0.0.0'),
   WEB_ORIGIN: z.string().url().default('http://localhost:5173'),
+  // When set, the API serves the built web app (single-deployable mode) from this
+  // absolute directory, with an SPA fallback. Left unset in dev (Vite serves the web).
+  WEB_DIST_DIR: z.string().optional(),
 
   DATABASE_URL: z.string().min(1),
 
@@ -27,6 +30,15 @@ const envSchema = z.object({
 
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
   RATE_LIMIT_WINDOW: z.string().default('1 minute'),
+}).superRefine((cfg, ctx) => {
+  // Fail fast at boot rather than silently dropping mail at first send.
+  if (cfg.EMAIL_PROVIDER === 'resend' && !cfg.RESEND_API_KEY) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['RESEND_API_KEY'],
+      message: 'RESEND_API_KEY is required when EMAIL_PROVIDER=resend',
+    });
+  }
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
