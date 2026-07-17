@@ -1,0 +1,35 @@
+{
+  "name": "nforce-arena",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "NForce Arena — Cricket Tournament Management Platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "dev:api": "npm run dev --workspace @nforce/api",
+    "dev:web": "npm run dev --workspace @nforce/web",
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down",
+    "prisma:migrate": "npm run prisma:migrate --workspace @nforce/api",
+    "prisma:generate": "npm run prisma:generate --workspace @nforce/api",
+    "seed": "npm run seed --workspace @nforce/api"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.14.0",
+    "eslint": "^9.14.0",
+    "globals": "^15.12.0",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.13.0"
+  }
+}

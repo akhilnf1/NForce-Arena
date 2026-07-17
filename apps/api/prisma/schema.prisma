@@ -1,0 +1,419 @@
+// NForce Arena — Prisma schema
+// NOTE: The three "critical constraints" (ground double-booking, umpire
+// double-booking, one-active-registration-per-player) CANNOT be expressed in
+// Prisma. They live in a hand-written SQL migration:
+//   prisma/migrations/<ts>_critical_constraints/migration.sql
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [btree_gist]
+}
+
+// ---------- enums ----------
+enum RoleName {
+  PLATFORM_ADMIN
+  ORGANIZER
+  PLAYER
+  TEAM_MANAGER
+  GROUND_OWNER
+  UMPIRE
+}
+
+enum TournamentFormat {
+  LEAGUE
+  KNOCKOUT
+  ROUND_ROBIN
+}
+
+enum TournamentStatus {
+  DRAFT
+  PUBLISHED
+  REGISTRATION_OPEN
+  REGISTRATION_CLOSED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum RegistrationStatus {
+  PENDING
+  ACTIVE
+  WITHDRAWN
+  REJECTED
+}
+
+enum RosterStatus {
+  INVITED
+  ACTIVE
+  DECLINED
+  REMOVED
+}
+
+enum GroundStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum BookingStatus {
+  REQUESTED
+  CONFIRMED
+  REJECTED
+  CANCELLED
+}
+
+enum FixtureStatus {
+  SCHEDULED
+  POSTPONED
+  COMPLETED
+  CANCELLED
+}
+
+enum UmpireRole {
+  MAIN
+  SQUARE_LEG
+  THIRD
+  RESERVE
+}
+
+enum AssignmentStatus {
+  APPLIED
+  ACCEPTED
+  DECLINED
+  WITHDRAWN
+}
+
+enum ResultOutcome {
+  WIN
+  TIE
+  DRAW
+  NO_RESULT
+  ABANDONED
+}
+
+enum NotificationChannel {
+  EMAIL
+  IN_APP
+}
+
+enum NotificationStatus {
+  UNREAD
+  READ
+}
+
+// ---------- identity ----------
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  passwordHash    String
+  firstName       String
+  lastName        String
+  phone           String?
+  dateOfBirth     DateTime? // for age-rule eligibility checks
+  emailVerified   Boolean   @default(false)
+  emailVerifiedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  roles                UserRole[]
+  organizedTournaments Tournament[]       @relation("organizer")
+  managedTeams         Team[]             @relation("teamManager")
+  rosterEntries        TeamRoster[]
+  registrations        Registration[]
+  ownedGrounds         Ground[]
+  requestedBookings    GroundBooking[]
+  umpireAssignments    UmpireAssignment[]
+  notifications        Notification[]
+  auditEntries         AuditLog[]
+  authTokens           AuthToken[]
+}
+
+model Role {
+  id    Int        @id @default(autoincrement())
+  name  RoleName   @unique
+  users UserRole[]
+}
+
+model UserRole {
+  userId String
+  roleId Int
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  @@id([userId, roleId])
+}
+
+// Email-verification and password-reset tokens (hashed at rest).
+model AuthToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String   @unique
+  type      String // EMAIL_VERIFICATION | PASSWORD_RESET
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+// ---------- tournaments ----------
+model Tournament {
+  id                   String           @id @default(uuid())
+  name                 String
+  description          String?
+  organizerId          String
+  format               TournamentFormat @default(LEAGUE)
+  status               TournamentStatus @default(DRAFT)
+  startDate            DateTime
+  endDate              DateTime
+  registrationOpensAt  DateTime?
+  registrationClosesAt DateTime?
+  minAge               Int?
+  maxAge               Int?
+  maxTeams             Int?
+  location             String?
+  // configurable standings points (see ambiguity #3)
+  pointsWin            Int              @default(2)
+  pointsTie            Int              @default(1)
+  pointsNoResult       Int              @default(1)
+  pointsLoss           Int              @default(0)
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  organizer     User            @relation("organizer", fields: [organizerId], references: [id])
+  teams         Team[]
+  registrations Registration[]
+  fixtures      Fixture[]
+  bookings      GroundBooking[]
+  standings     Standing[]
+
+  @@index([status])
+  @@index([organizerId])
+}
+
+model Team {
+  id           String   @id @default(uuid())
+  name         String
+  tournamentId String? // a team may exist before joining a tournament
+  managerId    String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tournament    Tournament?    @relation(fields: [tournamentId], references: [id])
+  manager       User           @relation("teamManager", fields: [managerId], references: [id])
+  roster        TeamRoster[]
+  registrations Registration[]
+  homeFixtures  Fixture[]      @relation("homeTeam")
+  awayFixtures  Fixture[]      @relation("awayTeam")
+  wonResults    Result[]       @relation("winnerTeam")
+  standings     Standing[]
+
+  @@index([managerId])
+  @@index([tournamentId])
+}
+
+model TeamRoster {
+  id           String       @id @default(uuid())
+  teamId       String
+  playerId     String
+  jerseyNumber Int?
+  status       RosterStatus @default(INVITED)
+  invitedAt    DateTime     @default(now())
+  joinedAt     DateTime?
+
+  team   Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  player User @relation(fields: [playerId], references: [id])
+
+  @@unique([teamId, playerId])
+  @@index([playerId])
+}
+
+model Registration {
+  id           String             @id @default(uuid())
+  tournamentId String
+  playerId     String
+  teamId       String? // null = individual registration
+  status       RegistrationStatus @default(PENDING)
+  registeredAt DateTime           @default(now())
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id])
+  player     User       @relation(fields: [playerId], references: [id])
+  team       Team?      @relation(fields: [teamId], references: [id])
+
+  @@index([tournamentId])
+  @@index([playerId])
+  // partial-unique "one active per player per tournament" added via raw SQL
+}
+
+// ---------- grounds & bookings ----------
+model Ground {
+  id        String       @id @default(uuid())
+  ownerId   String
+  name      String
+  address   String?
+  capacity  Int?
+  pitchType String?
+  status    GroundStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  owner    User            @relation(fields: [ownerId], references: [id])
+  bookings GroundBooking[]
+  fixtures Fixture[]
+
+  @@index([ownerId])
+}
+
+model GroundBooking {
+  id            String        @id @default(uuid())
+  groundId      String
+  tournamentId  String?
+  fixtureId     String?       @unique // set once a fixture is placed on this booking
+  requestedById String
+  startTime     DateTime
+  endTime       DateTime
+  status        BookingStatus @default(REQUESTED)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  ground      Ground      @relation(fields: [groundId], references: [id])
+  tournament  Tournament? @relation(fields: [tournamentId], references: [id])
+  fixture     Fixture?    @relation(fields: [fixtureId], references: [id])
+  requestedBy User        @relation(fields: [requestedById], references: [id])
+
+  @@index([groundId, startTime, endTime])
+  // exclusion constraint "no double-booked ground" added via raw SQL
+}
+
+// ---------- fixtures, umpires, results ----------
+model Fixture {
+  id             String        @id @default(uuid())
+  tournamentId   String
+  homeTeamId     String?
+  awayTeamId     String?
+  groundId       String?
+  round          String? // "Group A", "Semi-final", etc.
+  matchNumber    Int?
+  scheduledStart DateTime
+  scheduledEnd   DateTime
+  status         FixtureStatus @default(SCHEDULED)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  tournament Tournament         @relation(fields: [tournamentId], references: [id])
+  homeTeam   Team?              @relation("homeTeam", fields: [homeTeamId], references: [id])
+  awayTeam   Team?              @relation("awayTeam", fields: [awayTeamId], references: [id])
+  ground     Ground?            @relation(fields: [groundId], references: [id])
+  booking    GroundBooking?
+  umpires    UmpireAssignment[]
+  result     Result?
+
+  @@index([tournamentId])
+  @@index([scheduledStart])
+}
+
+model UmpireAssignment {
+  id        String           @id @default(uuid())
+  fixtureId String
+  umpireId  String
+  role      UmpireRole       @default(MAIN)
+  status    AssignmentStatus @default(APPLIED)
+  // start/end denormalized from Fixture so the exclusion constraint can live
+  // here; kept in sync in the service layer whenever the fixture time changes.
+  startTime DateTime
+  endTime   DateTime
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  fixture Fixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  umpire  User    @relation(fields: [umpireId], references: [id])
+
+  @@unique([fixtureId, role]) // one umpire per role slot per fixture
+  @@index([umpireId, startTime, endTime])
+  // exclusion constraint "no double-booked umpire" added via raw SQL
+}
+
+model Result {
+  id           String        @id @default(uuid())
+  fixtureId    String        @unique // exactly one result per fixture
+  winnerTeamId String?
+  outcome      ResultOutcome
+  homeRuns     Int?
+  homeWickets  Int?
+  homeOvers    Decimal?      @db.Decimal(4, 1)
+  awayRuns     Int?
+  awayWickets  Int?
+  awayOvers    Decimal?      @db.Decimal(4, 1)
+  manOfMatch   String?
+  summary      String?
+  enteredById  String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  fixture    Fixture @relation(fields: [fixtureId], references: [id])
+  winnerTeam Team?   @relation("winnerTeam", fields: [winnerTeamId], references: [id])
+}
+
+model Standing {
+  id           String   @id @default(uuid())
+  tournamentId String
+  teamId       String
+  played       Int      @default(0)
+  won          Int      @default(0)
+  lost         Int      @default(0)
+  tied         Int      @default(0)
+  noResult     Int      @default(0)
+  points       Int      @default(0)
+  netRunRate   Decimal? @db.Decimal(6, 3)
+  rank         Int?
+  updatedAt    DateTime @updatedAt
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id])
+  team       Team       @relation(fields: [teamId], references: [id])
+
+  @@unique([tournamentId, teamId]) // recomputed (upsert) on each result entry
+}
+
+// ---------- cross-cutting ----------
+model Notification {
+  id          String              @id @default(uuid())
+  userId      String
+  type        String
+  title       String
+  body        String
+  channel     NotificationChannel @default(IN_APP)
+  status      NotificationStatus  @default(UNREAD)
+  relatedType String?
+  relatedId   String?
+  readAt      DateTime?
+  createdAt   DateTime            @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  actorUserId String? // null for system actions
+  action      String
+  entityType  String
+  entityId    String?
+  changes     Json? // { before, after }
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation(fields: [actorUserId], references: [id])
+
+  @@index([entityType, entityId])
+}
